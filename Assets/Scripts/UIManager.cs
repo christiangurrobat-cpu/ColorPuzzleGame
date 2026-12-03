@@ -124,6 +124,12 @@ public class UIManager : MonoBehaviour
         }
     }
 
+    public void ResetLevelProgress()
+    {
+        LevelProgressManager.ResetProgress();
+        RefreshLevelSelectButtons();
+    }
+
     public void ExitGame()
     {
         Debug.Log("Exiting COLOR QUEST...");
