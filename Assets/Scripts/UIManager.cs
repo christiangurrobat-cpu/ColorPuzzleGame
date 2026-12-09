@@ -1,6 +1,9 @@
 using UnityEngine;
 using UnityEngine.UI;
+using TMPro;
+using System;
 using System.Collections;
+using System.Collections.Generic;
 
 public class UIManager : MonoBehaviour
 {
@@ -23,13 +26,59 @@ public class UIManager : MonoBehaviour
     public Color unlockedLevelColor = new Color(0.4745f, 0.3333f, 0.9098f, 1f); // Purple (same as Level 1)
     public Color lockedLevelColor = new Color(0.2039f, 0.2196f, 0.3137f, 1f);   // Dark locked color
 
+    [Header("Auto Grid Layout (for 10 Levels)")]
+    [SerializeField] private bool autoArrangeGrid = true;
+    [SerializeField] private int gridColumns = 2;
+    [SerializeField] private float gridHorizontalSpacing = 320f;
+    [SerializeField] private float gridVerticalSpacing = 84f;
+    [SerializeField] private float gridStartY = 128f;
+    [SerializeField] private Vector2 gridButtonSize = new Vector2(280f, 66f);
+
     private bool levelButtonsInitialized;
     private Coroutine transitionCoroutine;
 
     void Start()
     {
+        SetupMainMenuStyle();
         SetupLevelButtonsOnce();
+        SetupLevelSelectAndGameStyles();
         ShowMainMenu();
+    }
+
+    private void SetupMainMenuStyle()
+    {
+        if (mainMenuPanel == null)
+            return;
+
+        MainMenuStyler styler = mainMenuPanel.GetComponent<MainMenuStyler>();
+        if (styler == null)
+        {
+            styler = mainMenuPanel.AddComponent<MainMenuStyler>();
+        }
+        styler.BuildStyleOnce();
+    }
+
+    private void SetupLevelSelectAndGameStyles()
+    {
+        if (levelSelectPanel != null)
+        {
+            LevelSelectStyler levelStyler = levelSelectPanel.GetComponent<LevelSelectStyler>();
+            if (levelStyler == null)
+            {
+                levelStyler = levelSelectPanel.AddComponent<LevelSelectStyler>();
+            }
+            levelStyler.BuildStyleOnce(levelButtons);
+        }
+
+        if (gamePanel != null)
+        {
+            GamePanelStyler gameStyler = gamePanel.GetComponent<GamePanelStyler>();
+            if (gameStyler == null)
+            {
+                gameStyler = gamePanel.AddComponent<GamePanelStyler>();
+            }
+            gameStyler.BuildStyleOnce(puzzleManager);
+        }
     }
 
     private void SetupLevelButtonsOnce()
@@ -37,10 +86,11 @@ public class UIManager : MonoBehaviour
         if (levelButtonsInitialized)
             return;
 
-        // Ensure we have buttons for all 10 levels
-        if (levelButtons == null || levelButtons.Length < LevelData.TotalLevels)
+        EnsureAllLevelButtonsExist();
+
+        if (autoArrangeGrid)
         {
-            Debug.LogWarning($"UIManager: Level buttons array is not properly sized. Expected at least {LevelData.TotalLevels} buttons, found {(levelButtons?.Length ?? 0)}");
+            ArrangeLevelButtonsInGrid();
         }
 
         if (levelButtons != null)
@@ -64,6 +114,118 @@ public class UIManager : MonoBehaviour
         levelButtonsInitialized = true;
     }
 
+    /// <summary>
+    /// Clones missing level buttons (e.g. Level 5-10) from an existing template button
+    /// so all levels in LevelData.TotalLevels are visible in Level Select.
+    /// </summary>
+    private void EnsureAllLevelButtonsExist()
+    {
+        if (levelButtons == null || levelButtons.Length == 0)
+        {
+            Debug.LogWarning("UIManager: No level buttons assigned in the Inspector.");
+            return;
+        }
+
+        if (levelButtons.Length >= LevelData.TotalLevels)
+            return;
+
+        // Prefer a template button that already has a LockIcon child (e.g. Level4Button)
+        Button templateButton = null;
+        for (int i = levelButtons.Length - 1; i >= 0; i--)
+        {
+            if (levelButtons[i] == null)
+                continue;
+
+            if (templateButton == null)
+                templateButton = levelButtons[i];
+
+            if (levelButtons[i].transform.Find("LockIcon") != null)
+            {
+                templateButton = levelButtons[i];
+                break;
+            }
+        }
+
+        if (templateButton == null)
+            return;
+
+        List<Button> buttonsList = new List<Button>(levelButtons);
+        List<GameObject> locksList = lockIcons != null
+            ? new List<GameObject>(lockIcons)
+            : new List<GameObject>();
+
+        while (locksList.Count < buttonsList.Count)
+        {
+            locksList.Add(null);
+        }
+
+        Transform parent = templateButton.transform.parent;
+
+        for (int i = buttonsList.Count; i < LevelData.TotalLevels; i++)
+        {
+            int levelNumber = i + 1;
+            Button newButton = Instantiate(templateButton, parent);
+            newButton.name = $"Level{levelNumber}Button";
+            newButton.onClick.RemoveAllListeners();
+
+            // Update button label
+            TMP_Text tmpLabel = newButton.GetComponentInChildren<TMP_Text>(true);
+            if (tmpLabel != null)
+            {
+                tmpLabel.text = $"Level {levelNumber}";
+            }
+            else
+            {
+                Text legacyLabel = newButton.GetComponentInChildren<Text>(true);
+                if (legacyLabel != null)
+                {
+                    legacyLabel.text = $"Level {levelNumber}";
+                }
+            }
+
+            // Locate LockIcon child on cloned button
+            Transform lockTransform = newButton.transform.Find("LockIcon");
+            GameObject lockObj = lockTransform != null ? lockTransform.gameObject : null;
+
+            buttonsList.Add(newButton);
+            locksList.Add(lockObj);
+        }
+
+        levelButtons = buttonsList.ToArray();
+        lockIcons = locksList.ToArray();
+    }
+
+    /// <summary>
+    /// Arranges all level buttons into a centered grid so all 10 levels fit cleanly on screen.
+    /// </summary>
+    private void ArrangeLevelButtonsInGrid()
+    {
+        if (levelButtons == null || levelButtons.Length == 0)
+            return;
+
+        int cols = Mathf.Max(1, gridColumns);
+        int count = Mathf.Min(levelButtons.Length, LevelData.TotalLevels);
+
+        for (int i = 0; i < count; i++)
+        {
+            if (levelButtons[i] == null)
+                continue;
+
+            RectTransform rt = levelButtons[i].GetComponent<RectTransform>();
+            if (rt == null)
+                continue;
+
+            int row = i / cols;
+            int col = i % cols;
+
+            float xOffset = (col - (cols - 1) * 0.5f) * gridHorizontalSpacing;
+            float yOffset = gridStartY - (row * gridVerticalSpacing);
+
+            rt.sizeDelta = gridButtonSize;
+            rt.anchoredPosition = new Vector2(xOffset, yOffset);
+        }
+    }
+
     public void ShowMainMenu()
     {
         TransitionPanels(mainMenuPanel, levelSelectPanel, gamePanel);
@@ -71,8 +233,7 @@ public class UIManager : MonoBehaviour
 
     public void ShowLevelSelection()
     {
-        TransitionPanels(levelSelectPanel, mainMenuPanel, gamePanel);
-        RefreshLevelSelectButtons();
+        TransitionPanels(levelSelectPanel, mainMenuPanel, gamePanel, RefreshLevelSelectButtons);
     }
 
     public void ShowGame()
@@ -83,7 +244,7 @@ public class UIManager : MonoBehaviour
     /// <summary>
     /// Smoothly transitions between panels with fade effect
     /// </summary>
-    private void TransitionPanels(GameObject showPanel, GameObject hidePanel1, GameObject hidePanel2)
+    private void TransitionPanels(GameObject showPanel, GameObject hidePanel1, GameObject hidePanel2, Action onShowActivated = null)
     {
         // Stop any ongoing transition
         if (transitionCoroutine != null)
@@ -91,10 +252,10 @@ public class UIManager : MonoBehaviour
             StopCoroutine(transitionCoroutine);
         }
 
-        transitionCoroutine = StartCoroutine(TransitionCoroutine(showPanel, hidePanel1, hidePanel2));
+        transitionCoroutine = StartCoroutine(TransitionCoroutine(showPanel, hidePanel1, hidePanel2, onShowActivated));
     }
 
-    private IEnumerator TransitionCoroutine(GameObject showPanel, GameObject hidePanel1, GameObject hidePanel2)
+    private IEnumerator TransitionCoroutine(GameObject showPanel, GameObject hidePanel1, GameObject hidePanel2, Action onShowActivated = null)
     {
         // Fade out current panels
         float elapsedTime = 0f;
@@ -138,6 +299,7 @@ public class UIManager : MonoBehaviour
         if (showPanel != null)
         {
             showPanel.SetActive(true);
+            onShowActivated?.Invoke();
             CanvasGroup showGroup = showPanel.GetComponent<CanvasGroup>();
             if (showGroup == null)
                 showGroup = showPanel.AddComponent<CanvasGroup>();
@@ -164,28 +326,28 @@ public class UIManager : MonoBehaviour
 
         for (int i = 0; i < levelButtons.Length && i < LevelData.TotalLevels; i++)
         {
+            if (levelButtons[i] == null)
+                continue;
+
             int levelNumber = i + 1;
             bool wasLocked = !levelButtons[i].interactable;
             bool isUnlocked = LevelProgressManager.IsLevelUnlocked(levelNumber);
 
-            if (levelButtons[i] != null)
+            levelButtons[i].interactable = isUnlocked;
+
+            Image buttonImage = levelButtons[i].GetComponent<Image>();
+            if (buttonImage != null)
             {
-                levelButtons[i].interactable = isUnlocked;
+                buttonImage.color = isUnlocked ? unlockedLevelColor : lockedLevelColor;
+            }
 
-                Image buttonImage = levelButtons[i].GetComponent<Image>();
-                if (buttonImage != null)
+            // Play unlock animation if this level just got unlocked
+            if (wasLocked && isUnlocked && levelButtons[i].gameObject.activeInHierarchy)
+            {
+                LevelButtonAnimator animator = levelButtons[i].GetComponent<LevelButtonAnimator>();
+                if (animator != null)
                 {
-                    buttonImage.color = isUnlocked ? unlockedLevelColor : lockedLevelColor;
-                }
-
-                // Play unlock animation if this level just got unlocked
-                if (wasLocked && isUnlocked)
-                {
-                    LevelButtonAnimator animator = levelButtons[i].GetComponent<LevelButtonAnimator>();
-                    if (animator != null)
-                    {
-                        animator.PlayUnlockAnimation();
-                    }
+                    animator.PlayUnlockAnimation();
                 }
             }
 
@@ -193,7 +355,7 @@ public class UIManager : MonoBehaviour
             if (lockIcons != null && i < lockIcons.Length && lockIcons[i] != null)
             {
                 // Safety check: never deactivate the level button itself
-                if (levelButtons[i] == null || lockIcons[i] != levelButtons[i].gameObject)
+                if (lockIcons[i] != levelButtons[i].gameObject)
                 {
                     lockIcons[i].SetActive(!isUnlocked);
                 }
@@ -201,6 +363,15 @@ public class UIManager : MonoBehaviour
                 {
                     Debug.LogWarning($"UIManager: Lock Icons Element {i} is assigned to the Button instead of its child LockIcon!");
                 }
+            }
+        }
+
+        if (levelSelectPanel != null)
+        {
+            LevelSelectStyler levelStyler = levelSelectPanel.GetComponent<LevelSelectStyler>();
+            if (levelStyler != null)
+            {
+                levelStyler.RefreshStars(levelButtons);
             }
         }
     }

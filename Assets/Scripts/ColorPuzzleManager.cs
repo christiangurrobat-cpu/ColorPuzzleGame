@@ -7,8 +7,8 @@ using System.Collections.Generic;
 public class ColorPuzzleManager : MonoBehaviour
 {
     [Header("Grid Settings")]
-    public int rows = 6;
-    public int columns = 6;
+    public int rows = 8;
+    public int columns = 8;
 
     [Header("Tile Prefab")]
     public GameObject tilePrefab;
@@ -39,11 +39,31 @@ public class ColorPuzzleManager : MonoBehaviour
     public Button nextLevelButton;
     public UIManager uiManager;
 
+    [Header("Tile Visuals & Animation")]
+    [Range(0f, 56f)]
+    public float tileCornerRadius = 22f;
+    public float colorTransitionDuration = 0.22f;
+    public float rippleDelayPerStep = 0.035f;
+    public float tilePopScale = 1.12f;
+
+    [Header("Adaptive Difficulty")]
+    [Tooltip("Number of retries on the same level before granting +1 extra move.")]
+    public int retriesBeforeAssist = 2;
+    [Tooltip("Maximum extra moves granted by adaptive difficulty.")]
+    public int maxAssistBonusMoves = 3;
+
     private Image[,] tileImages;
     private int[,] tileColorIndices;
+    private Coroutine[,] tileAnimCoroutines;
+    private Sprite roundedTileSprite;
+    private Texture2D roundedTileTexture;
     private int selectedColorIndex = -1;
     private int movesLeft;
+    private int baseMaxMoves;
+    private int movesUsed;
     private int currentLevelIndex = 0;
+    private int retryCountForCurrentLevel = 0;
+    private int currentAssistBonusMoves = 0;
     private bool gameOver;
     private bool buttonsInitialized;
     private bool levelLoaded;
@@ -84,12 +104,24 @@ public class ColorPuzzleManager : MonoBehaviour
         SetupButtonsOnce();
 
         LevelData level = LevelData.GetLevel(levelIndex);
-        currentLevelIndex = level.LevelNumber - 1;
+        int resolvedIndex = level.LevelNumber - 1;
+        if (!levelLoaded || resolvedIndex != currentLevelIndex)
+        {
+            retryCountForCurrentLevel = 0;
+        }
+
+        currentLevelIndex = resolvedIndex;
+        rows = level.Layout.GetLength(0);
+        columns = level.Layout.GetLength(1);
+
+        currentAssistBonusMoves = CalculateAssistBonusMoves();
 
         levelLoaded = true;
         gameOver = false;
         selectedColorIndex = -1;
-        maxMoves = level.MaxMoves;
+        baseMaxMoves = level.MaxMoves;
+        movesUsed = 0;
+        maxMoves = baseMaxMoves + currentAssistBonusMoves;
         targetColorIndex = level.TargetColorIndex;
         movesLeft = maxMoves;
 
@@ -97,9 +129,17 @@ public class ColorPuzzleManager : MonoBehaviour
         UpdateColorButtonHighlights();
         UpdateUI();
 
+        GamePanelStyler gameStyler = GetComponentInParent<GamePanelStyler>();
+        if (gameStyler != null)
+        {
+            gameStyler.HideVictoryStars();
+        }
+
         if (resultText != null)
         {
-            resultText.text = "";
+            resultText.text = currentAssistBonusMoves > 0
+                ? $"ASSIST ACTIVE: +{currentAssistBonusMoves} EXTRA MOVE{(currentAssistBonusMoves > 1 ? "S" : "")}!"
+                : "";
         }
 
         if (nextLevelButton != null)
@@ -108,8 +148,17 @@ public class ColorPuzzleManager : MonoBehaviour
         }
     }
 
+    private int CalculateAssistBonusMoves()
+    {
+        if (retriesBeforeAssist <= 0 || maxAssistBonusMoves <= 0)
+            return 0;
+
+        return Mathf.Min(retryCountForCurrentLevel / retriesBeforeAssist, maxAssistBonusMoves);
+    }
+
     public void RestartLevel()
     {
+        retryCountForCurrentLevel++;
         LoadLevel(currentLevelIndex);
     }
 
@@ -184,6 +233,12 @@ public class ColorPuzzleManager : MonoBehaviour
 
     private void OnBackClicked()
     {
+        if (autoProgressionCoroutine != null)
+        {
+            StopCoroutine(autoProgressionCoroutine);
+            autoProgressionCoroutine = null;
+        }
+
         if (uiManager != null)
         {
             uiManager.ShowLevelSelection();
@@ -194,8 +249,117 @@ public class ColorPuzzleManager : MonoBehaviour
         }
     }
 
+    private void OnDestroy()
+    {
+        if (roundedTileSprite != null)
+        {
+            Destroy(roundedTileSprite);
+            roundedTileSprite = null;
+        }
+
+        if (roundedTileTexture != null)
+        {
+            Destroy(roundedTileTexture);
+            roundedTileTexture = null;
+        }
+    }
+
+    private Sprite GetRoundedTileSprite()
+    {
+        if (roundedTileSprite != null)
+            return roundedTileSprite;
+
+        const int size = 128;
+        float radius = Mathf.Clamp(tileCornerRadius, 0f, (size * 0.5f) - 2f);
+
+        roundedTileTexture = new Texture2D(size, size, TextureFormat.RGBA32, false);
+        roundedTileTexture.wrapMode = TextureWrapMode.Clamp;
+        roundedTileTexture.filterMode = FilterMode.Bilinear;
+
+        Color32[] pixels = new Color32[size * size];
+        float center = (size - 1) * 0.5f;
+        float halfExtent = (size - 2) * 0.5f;
+        float innerHalf = Mathf.Max(0f, halfExtent - radius);
+
+        for (int y = 0; y < size; y++)
+        {
+            float dy = Mathf.Abs(y - center) - innerHalf;
+            for (int x = 0; x < size; x++)
+            {
+                float dx = Mathf.Abs(x - center) - innerHalf;
+
+                float ox = Mathf.Max(dx, 0f);
+                float oy = Mathf.Max(dy, 0f);
+                float outsideDist = Mathf.Sqrt(ox * ox + oy * oy);
+                float insideDist = Mathf.Min(Mathf.Max(dx, dy), 0f);
+                float signedDist = outsideDist + insideDist - radius;
+
+                // 1-pixel anti-aliased edge
+                float alpha = Mathf.Clamp01(0.5f - signedDist);
+                byte a = (byte)Mathf.RoundToInt(alpha * 255f);
+                pixels[y * size + x] = new Color32(255, 255, 255, a);
+            }
+        }
+
+        roundedTileTexture.SetPixels32(pixels);
+        roundedTileTexture.Apply();
+
+        roundedTileSprite = Sprite.Create(
+            roundedTileTexture,
+            new Rect(0, 0, size, size),
+            new Vector2(0.5f, 0.5f),
+            100f
+        );
+
+        return roundedTileSprite;
+    }
+
+    private void ConfigureGridLayout()
+    {
+        GridLayoutGroup grid = GetComponent<GridLayoutGroup>();
+        if (grid == null)
+            return;
+
+        grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
+        grid.constraintCount = columns;
+        grid.spacing = new Vector2(6f, 6f);
+
+        RectTransform rt = GetComponent<RectTransform>();
+        if (rt != null)
+        {
+            float width = rt.rect.width > 0f ? rt.rect.width : rt.sizeDelta.x;
+            float height = rt.rect.height > 0f ? rt.rect.height : rt.sizeDelta.y;
+
+            if (width > 0f && height > 0f)
+            {
+                float availW = width - grid.padding.left - grid.padding.right - grid.spacing.x * (columns - 1);
+                float availH = height - grid.padding.top - grid.padding.bottom - grid.spacing.y * (rows - 1);
+                float cell = Mathf.Floor(Mathf.Min(availW / columns, availH / rows));
+                if (cell > 0f)
+                {
+                    grid.cellSize = new Vector2(cell, cell);
+                }
+            }
+        }
+    }
+
     private void ClearGrid()
     {
+        if (tileAnimCoroutines != null)
+        {
+            for (int r = 0; r < tileAnimCoroutines.GetLength(0); r++)
+            {
+                for (int c = 0; c < tileAnimCoroutines.GetLength(1); c++)
+                {
+                    if (tileAnimCoroutines[r, c] != null)
+                    {
+                        StopCoroutine(tileAnimCoroutines[r, c]);
+                        tileAnimCoroutines[r, c] = null;
+                    }
+                }
+            }
+        }
+
         for (int i = transform.childCount - 1; i >= 0; i--)
         {
             Destroy(transform.GetChild(i).gameObject);
@@ -211,9 +375,12 @@ public class ColorPuzzleManager : MonoBehaviour
         }
 
         ClearGrid();
+        ConfigureGridLayout();
 
         tileImages = new Image[rows, columns];
         tileColorIndices = new int[rows, columns];
+        tileAnimCoroutines = new Coroutine[rows, columns];
+        Sprite tileSprite = GetRoundedTileSprite();
 
         for (int row = 0; row < rows; row++)
         {
@@ -228,6 +395,8 @@ public class ColorPuzzleManager : MonoBehaviour
                     tileImage = newTile.AddComponent<Image>();
                 }
 
+                tileImage.sprite = tileSprite;
+                tileImage.type = Image.Type.Simple;
                 tileImage.raycastTarget = true;
 
                 int colorIndex = Mathf.Clamp(layout[row, column], 0, tileColors.Length - 1);
@@ -291,14 +460,29 @@ public class ColorPuzzleManager : MonoBehaviour
 
         FloodFill(row, column, oldColorIndex, selectedColorIndex);
 
+        if (resultText != null && !string.IsNullOrEmpty(resultText.text))
+        {
+            resultText.text = "";
+        }
+
+        movesUsed++;
         movesLeft--;
         UpdateUI();
 
         if (CheckWin())
         {
             gameOver = true;
+            retryCountForCurrentLevel = 0;
             int completedLevel = currentLevelIndex + 1;
+            int earnedStars = CalculateEarnedStars();
             LevelProgressManager.UnlockNextLevel(completedLevel);
+            LevelProgressManager.SetLevelStars(completedLevel, earnedStars);
+
+            GamePanelStyler gameStyler = GetComponentInParent<GamePanelStyler>();
+            if (gameStyler != null)
+            {
+                gameStyler.ShowVictoryStars(earnedStars);
+            }
 
             if (resultText != null)
             {
@@ -343,33 +527,113 @@ public class ColorPuzzleManager : MonoBehaviour
     private void FloodFill(int startRow, int startColumn, int oldColorIndex, int newColorIndex)
     {
         bool[,] visited = new bool[rows, columns];
-        Stack<Vector2Int> stack = new Stack<Vector2Int>();
-        stack.Push(new Vector2Int(startRow, startColumn));
+        Queue<(int row, int col, int step)> queue = new Queue<(int, int, int)>();
+        queue.Enqueue((startRow, startColumn, 0));
+        visited[startRow, startColumn] = true;
 
-        while (stack.Count > 0)
+        Color targetColor = tileColors[newColorIndex];
+
+        while (queue.Count > 0)
         {
-            Vector2Int pos = stack.Pop();
-            int row = pos.x;
-            int col = pos.y;
-
-            if (row < 0 || row >= rows || col < 0 || col >= columns)
-                continue;
-
-            if (visited[row, col])
-                continue;
+            var (row, col, step) = queue.Dequeue();
 
             if (tileColorIndices[row, col] != oldColorIndex)
                 continue;
 
-            visited[row, col] = true;
             tileColorIndices[row, col] = newColorIndex;
-            tileImages[row, col].color = tileColors[newColorIndex];
 
-            stack.Push(new Vector2Int(row - 1, col));
-            stack.Push(new Vector2Int(row + 1, col));
-            stack.Push(new Vector2Int(row, col - 1));
-            stack.Push(new Vector2Int(row, col + 1));
+            if (tileAnimCoroutines[row, col] != null)
+            {
+                StopCoroutine(tileAnimCoroutines[row, col]);
+            }
+
+            float delay = step * rippleDelayPerStep;
+            tileAnimCoroutines[row, col] = StartCoroutine(
+                AnimateTileColorChange(row, col, targetColor, delay)
+            );
+
+            TryEnqueueNeighbor(row - 1, col, step + 1, oldColorIndex, visited, queue);
+            TryEnqueueNeighbor(row + 1, col, step + 1, oldColorIndex, visited, queue);
+            TryEnqueueNeighbor(row, col - 1, step + 1, oldColorIndex, visited, queue);
+            TryEnqueueNeighbor(row, col + 1, step + 1, oldColorIndex, visited, queue);
         }
+    }
+
+    private void TryEnqueueNeighbor(
+        int row,
+        int col,
+        int step,
+        int oldColorIndex,
+        bool[,] visited,
+        Queue<(int row, int col, int step)> queue)
+    {
+        if (row < 0 || row >= rows || col < 0 || col >= columns)
+            return;
+
+        if (visited[row, col])
+            return;
+
+        if (tileColorIndices[row, col] != oldColorIndex)
+            return;
+
+        visited[row, col] = true;
+        queue.Enqueue((row, col, step));
+    }
+
+    private IEnumerator AnimateTileColorChange(int row, int col, Color targetColor, float delay)
+    {
+        Image tileImage = tileImages[row, col];
+        if (tileImage == null)
+            yield break;
+
+        if (delay > 0f)
+        {
+            yield return new WaitForSeconds(delay);
+        }
+
+        if (tileImage == null)
+            yield break;
+
+        Transform tileTransform = tileImage.transform;
+        Color startColor = tileImage.color;
+        float duration = Mathf.Max(0.01f, colorTransitionDuration);
+        float elapsed = 0f;
+
+        while (elapsed < duration)
+        {
+            if (tileImage == null)
+                yield break;
+
+            elapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(elapsed / duration);
+            float smoothT = Mathf.SmoothStep(0f, 1f, t);
+
+            tileImage.color = Color.Lerp(startColor, targetColor, smoothT);
+
+            float scale = 1f + Mathf.Sin(t * Mathf.PI) * (tilePopScale - 1f);
+            tileTransform.localScale = new Vector3(scale, scale, 1f);
+
+            yield return null;
+        }
+
+        if (tileImage != null)
+        {
+            tileImage.color = targetColor;
+            tileTransform.localScale = Vector3.one;
+        }
+
+        tileAnimCoroutines[row, col] = null;
+    }
+
+    private int CalculateEarnedStars()
+    {
+        if (movesUsed <= baseMaxMoves)
+            return 3;
+
+        if (movesUsed <= baseMaxMoves + 1)
+            return 2;
+
+        return 1;
     }
 
     private bool CheckWin()
@@ -390,7 +654,9 @@ public class ColorPuzzleManager : MonoBehaviour
     {
         if (movesText != null)
         {
-            movesText.text = "MOVES LEFT: " + movesLeft;
+            movesText.text = currentAssistBonusMoves > 0
+                ? $"MOVES LEFT: {movesLeft} (+{currentAssistBonusMoves})"
+                : "MOVES LEFT: " + movesLeft;
         }
 
         if (targetColorText != null && targetColorIndex >= 0 && targetColorIndex < colorNames.Length)
